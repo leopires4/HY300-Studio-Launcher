@@ -6,8 +6,8 @@ android {
         applicationId 'br.studio.hy300'
         minSdk 23
         targetSdk 32
-        versionCode 20
-        versionName '2.0-rc1'
+        versionCode 21
+        versionName '2.0-rc2'
     }
 
     signingConfigs {
