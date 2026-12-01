@@ -45,3 +45,51 @@ jobs:
           name: HY300-Studio-Launcher
           path: HY300-Studio-Launcher.apk
           if-no-files-found: error
+
+  signed-release:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/horizon-2.0'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Compilar e verificar APK assinado
+        shell: bash
+        env:
+          HORIZON_KEYSTORE_BASE64: ${{ secrets.HORIZON_KEYSTORE_BASE64 }}
+          HORIZON_STORE_PASSWORD: ${{ secrets.HORIZON_STORE_PASSWORD }}
+          HORIZON_KEY_ALIAS: ${{ secrets.HORIZON_KEY_ALIAS }}
+          HORIZON_KEY_PASSWORD: ${{ secrets.HORIZON_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for key in HORIZON_KEYSTORE_BASE64 HORIZON_STORE_PASSWORD HORIZON_KEY_ALIAS HORIZON_KEY_PASSWORD; do
+            if [[ -z "${!key}" ]]; then
+              echo "::error::Segredo obrigatório ausente: $key"
+              exit 1
+            fi
+          done
+          umask 077
+          export HORIZON_KEYSTORE_PATH="$RUNNER_TEMP/horizon-release.jks"
+          trap 'rm -f "$HORIZON_KEYSTORE_PATH"' EXIT
+          printf '%s' "$HORIZON_KEYSTORE_BASE64" | base64 --decode > "$HORIZON_KEYSTORE_PATH"
+          unset HORIZON_KEYSTORE_BASE64
+          gradle --no-daemon :app:assembleRelease --stacktrace
+          cp app/build/outputs/apk/release/app-release.apk HY300-Horizon.apk
+          apksigner="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n1)"
+          "$apksigner" verify --verbose --print-certs HY300-Horizon.apk
+          sha256sum HY300-Horizon.apk > HY300-Horizon.apk.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HY300-Horizon-signed
+          path: |
+            HY300-Horizon.apk
+            HY300-Horizon.apk.sha256
+          if-no-files-found: error
