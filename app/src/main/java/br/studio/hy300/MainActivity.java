@@ -41,6 +41,16 @@ public class MainActivity extends Activity {
  final String[] wallNames={"Hybrid Horizon","Carbon Black","Aurora Violet","Forest Green","Deep Space","Cyber City","Golden Sunset","Ocean Blue","Crimson Red","Imperial Gold","Arctic Night","Midnight","Saturn","Paradise","Retro Wave","Quantum","Moonlight","Volcano","Liquid Neon","Infinity"};
  final int[] wallColors={0xff1976ad,0xff555555,0xff824bb4,0xff287956,0xff224b91,0xffb43dba,0xffd18b39,0xff167baf,0xffa52c46,0xffb38a3c,0xff8bb8d4,0xff222222,0xffbd9c72,0xff359b82,0xffdb419e,0xff35add4,0xff8b9fca,0xffbd492d,0xff19b8b8,0xff735eaa};
  android.graphics.Bitmap preset(int index,int w,int h){
+  // Prefer packaged photographic artwork; keep offline procedural fallback.
+  try {
+   String asset=String.format(java.util.Locale.ROOT,"wallpapers/%02d.webp",index+1);
+   BitmapFactory.Options o=new BitmapFactory.Options();o.inJustDecodeBounds=true;
+   try(InputStream in=getAssets().open(asset)){BitmapFactory.decodeStream(in,null,o);}
+   if(o.outWidth>0&&o.outHeight>0){o.inJustDecodeBounds=false;o.inSampleSize=1;while(o.outWidth/(o.inSampleSize*2)>=w&&o.outHeight/(o.inSampleSize*2)>=h)o.inSampleSize*=2;
+    try(InputStream in=getAssets().open(asset)){Bitmap image=BitmapFactory.decodeStream(in,null,o);if(image!=null){Bitmap scaled=Bitmap.createScaledBitmap(image,w,h,true);if(scaled!=image)image.recycle();return scaled;}}
+   }
+  }catch(IOException ignored){}
+
   Bitmap b=Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888);android.graphics.Canvas c=new android.graphics.Canvas(b);c.scale(w/1280f,h/720f);
   android.graphics.Paint p=new android.graphics.Paint(3);int col=wallColors[index];Random rng=new Random(713+index);
   p.setShader(new android.graphics.LinearGradient(0,0,0,720,new int[]{0xff050810,0xff101925,col,0xff080d16},new float[]{0,.45f,.72f,1},android.graphics.Shader.TileMode.CLAMP));c.drawRect(0,0,1280,720,p);p.setShader(null);
