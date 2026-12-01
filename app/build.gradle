@@ -28,6 +28,11 @@ android {
             }
         }
     }
+    // Private sideload distribution on HY300; retain API 32 storage compatibility.
+    // Google Play target SDK requirement does not apply to this distribution.
+    lint {
+        disable 'ExpiredTargetSdkVersion'
+    }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
