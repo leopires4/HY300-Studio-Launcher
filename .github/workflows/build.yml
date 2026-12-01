@@ -4,6 +4,11 @@ on:
   push:
     branches: [main, horizon-2.0]
   workflow_dispatch:
+    inputs:
+      prepare_draft:
+        description: Criar rascunho privado de release para revisao
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -84,7 +89,8 @@ jobs:
           gradle --no-daemon :app:assembleRelease --stacktrace
           cp app/build/outputs/apk/release/app-release.apk HY300-Horizon.apk
           apksigner="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n1)"
-          "$apksigner" verify --verbose --print-certs HY300-Horizon.apk
+          "$apksigner" verify --verbose --print-certs HY300-Horizon.apk | tee "$RUNNER_TEMP/horizon-cert.txt"
+          grep -F "certificate SHA-256 digest: 9d33d5639589fbe3b87a0bd0bfe595a0e932a1c927cdf7c523e12abc2e1d9684" "$RUNNER_TEMP/horizon-cert.txt"
           sha256sum HY300-Horizon.apk > HY300-Horizon.apk.sha256
       - uses: actions/upload-artifact@v4
         with:
@@ -93,3 +99,22 @@ jobs:
             HY300-Horizon.apk
             HY300-Horizon.apk.sha256
           if-no-files-found: error
+
+  release-draft:
+    needs: [build, signed-release]
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/horizon-2.0' && inputs.prepare_draft == true
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: HY300-Horizon-signed
+      - name: Preparar release sem publicar
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha256sum -c HY300-Horizon.apk.sha256
+          tag="horizon-candidate-${GITHUB_RUN_ID}"
+          gh release create "$tag" HY300-Horizon.apk HY300-Horizon.apk.sha256 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --prerelease --title "Horizon candidate $GITHUB_RUN_ID" --notes "Versao candidata assinada. Nao publicar antes da validacao fisica no HY300."
