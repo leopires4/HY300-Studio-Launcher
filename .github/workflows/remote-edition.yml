@@ -1,0 +1,368 @@
+name: Studio Link 1.2 Remote Edition
+on:
+  workflow_dispatch:
+  push:
+    branches: [horizon-2.0]
+    paths:
+      - '.github/workflows/remote-edition.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Preparar projeto Studio Link
+        shell: bash
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP"
+          mkdir -p hy300-standalone
+          cd hy300-standalone
+          mkdir -p 'app'
+          cat > 'app/build.gradle' <<'__HY300_FILE_0__'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'br.studio.hy300.remote'
+              compileSdk 35
+              defaultConfig { applicationId 'br.studio.hy300.remote.phone'; minSdk 23; targetSdk 32; versionCode 12; versionName '1.2' }
+              signingConfigs { permanent { storeFile file(System.getenv("HORIZON_KEYSTORE_PATH")); storePassword System.getenv("HORIZON_STORE_PASSWORD"); keyAlias System.getenv("HORIZON_KEY_ALIAS"); keyPassword System.getenv("HORIZON_KEY_PASSWORD") } }
+              buildTypes { release { signingConfig signingConfigs.permanent; minifyEnabled false } }
+              compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+          }
+          __HY300_FILE_0__
+          mkdir -p 'app/src/main'
+          cat > 'app/src/main/AndroidManifest.xml' <<'__HY300_FILE_1__'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET"/>
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+              <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
+              <queries><package android:name="br.studio.hy300"/></queries>
+              <application android:label="Studio Link Remote" android:icon="@drawable/studio_icon" android:theme="@android:style/Theme.Material.NoActionBar" android:allowBackup="false" android:usesCleartextTraffic="false" android:supportsRtl="true">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+                      <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LEANBACK_LAUNCHER"/></intent-filter>
+                  </activity>
+        
+              </application>
+          </manifest>
+          __HY300_FILE_1__
+          mkdir -p 'app/src/main/java/br/studio/hy300/remote'
+          cat > 'app/src/main/java/br/studio/hy300/remote/BridgeService.java' <<'__HY300_FILE_2__'
+          package br.studio.hy300.remote;
+          
+          import android.accessibilityservice.AccessibilityService;
+          import android.content.*;
+          import android.media.AudioManager;
+          import android.os.*;
+          import android.view.KeyEvent;
+          import android.view.View;
+          import android.view.accessibility.*;
+          import java.net.*;
+          import java.io.*;
+          import java.util.Arrays;
+          import java.util.concurrent.*;
+          import javax.crypto.spec.SecretKeySpec;
+          
+          /** Explicitly enabled local receiver; no root, shell or arbitrary remote execution. */
+          public class BridgeService extends AccessibilityService {
+              static volatile BridgeService instance;
+              static volatile String state="Receptor desativado";
+              private volatile int generation=0;
+              private Thread worker;
+              private String activeCode="";
+              private final Handler main=new Handler(Looper.getMainLooper());
+              private SharedPreferences prefs(){return getSharedPreferences("studio",MODE_PRIVATE);}
+              private boolean wanted(){return prefs().getBoolean("receiver",false)&&"projector".equals(prefs().getString("role",""));}
+              @Override protected void onServiceConnected(){super.onServiceConnected();instance=this;sync();}
+              @Override public void onAccessibilityEvent(AccessibilityEvent event){} // no event recording
+              @Override public void onInterrupt(){}
+              @Override public void onDestroy(){generation++;if(worker!=null)worker.interrupt();instance=null;state="Serviço desativado";super.onDestroy();}
+              synchronized void sync(){String code=prefs().getString("receiverCode","");if(wanted()&&worker!=null&&worker.isAlive()&&code.equals(activeCode))return;int id=++generation;if(worker!=null)worker.interrupt();worker=null;activeCode=code;if(!wanted()){state="Receptor desativado";return;}try{SecretKeySpec key=Wire.key(code);worker=new Thread(()->serve(id,key),"Horizon-Link");worker.setDaemon(true);worker.start();}catch(Exception e){state="Abra o Studio Link e gere o código";}}
+              boolean live(int id){return generation==id&&wanted();}
+              private void serve(int id,SecretKeySpec key){while(live(id)){Lan lan=Lan.current();if(lan==null){state="Aguardando Wi-Fi local";pause();continue;}try(ServerSocket tcp=new ServerSocket();DatagramSocket udp=new DatagramSocket(null)){tcp.setReuseAddress(true);tcp.bind(new InetSocketAddress(lan.ip,Wire.PORT),4);tcp.setSoTimeout(250);udp.setReuseAddress(true);udp.bind(new InetSocketAddress(Wire.DISCOVERY_PORT));udp.setSoTimeout(80);state="Disponível em "+lan.ip.getHostAddress();while(live(id)&&lan.same(Lan.current())){try(Socket s=tcp.accept()){if(lan.contains(s.getInetAddress()))handle(s,key,id);}catch(SocketTimeoutException ignored){}catch(Exception ignored){}try{byte[] b=new byte[Wire.MAX];DatagramPacket q=new DatagramPacket(b,b.length);udp.receive(q);if(lan.contains(q.getAddress())){byte[] nonce=Wire.open(key,"find",Arrays.copyOf(b,q.getLength()));if(nonce.length==16&&live(id)){byte[] reply=Wire.seal(key,"found",nonce);udp.send(new DatagramPacket(reply,reply.length,q.getAddress(),q.getPort()));}}}catch(Exception ignored){}}}catch(Exception e){if(live(id))state="Rede indisponível — tentando reconectar";}pause();}if(generation==id)state="Receptor desativado";}
+              private void pause(){try{Thread.sleep(500);}catch(InterruptedException ignored){}}
+              private void handle(Socket s,SecretKeySpec key,int id){try{s.setSoTimeout(1500);DataInputStream in=new DataInputStream(s.getInputStream());DataOutputStream out=new DataOutputStream(s.getOutputStream());byte[] challenge=Wire.random(16);Wire.write(out,Wire.seal(key,"challenge",challenge));String cmd=Wire.verify(challenge,Wire.open(key,"command",Wire.read(in)));String answer="Receptor desativado";if(live(id)){FutureTask<String> task=new FutureTask<>(()->live(id)?dispatch(cmd):"Receptor desativado");main.post(task);try{answer=task.get(2,TimeUnit.SECONDS);}catch(Exception e){task.cancel(false);answer="Tempo excedido";}}Wire.write(out,Wire.seal(key,"answer",Wire.payload(challenge,answer)));}catch(Exception ignored){/* invalid requests never reach actions */}}
+              private String yes(boolean ok){return ok?"OK":"Ação não disponível neste aplicativo";}
+              private String dispatch(String cmd){try{switch(cmd){
+                  case "ping":return "OK";
+                  case "home":return yes(performGlobalAction(GLOBAL_ACTION_HOME));
+                  case "back":return yes(performGlobalAction(GLOBAL_ACTION_BACK));
+                  case "horizon":{Intent i=new Intent().setClassName("br.studio.hy300","br.studio.hy300.MainActivity").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);startActivity(i);return "OK";}
+                  case "up":return move(View.FOCUS_UP);
+                  case "down":return move(View.FOCUS_DOWN);
+                  case "left":return move(View.FOCUS_LEFT);
+                  case "right":return move(View.FOCUS_RIGHT);
+                  case "ok":return click();
+                  case "volup":case "voldown":case "mute":{AudioManager a=(AudioManager)getSystemService(AUDIO_SERVICE);if(a==null)return "Áudio indisponível";int direction=cmd.equals("volup")?AudioManager.ADJUST_RAISE:cmd.equals("voldown")?AudioManager.ADJUST_LOWER:AudioManager.ADJUST_TOGGLE_MUTE;a.adjustStreamVolume(AudioManager.STREAM_MUSIC,direction,AudioManager.FLAG_SHOW_UI);return "OK";}
+                  case "play":{AudioManager a=(AudioManager)getSystemService(AUDIO_SERVICE);if(a==null)return "Áudio indisponível";a.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN,KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));a.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_UP,KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));return "OK";}
+                  default:if(cmd.startsWith("text:")&&cmd.length()<=105&&cmd.length()>5)return text(cmd.substring(5));return "Comando não suportado";
+              }}catch(Exception e){return "Ação indisponível no Android atual";}}
+              private AccessibilityNodeInfo focused(AccessibilityNodeInfo root){if(root==null)return null;AccessibilityNodeInfo node=root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);return node!=null?node:root.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY);}
+              private AccessibilityNodeInfo first(AccessibilityNodeInfo node,int[] budget){if(node==null||budget[0]--<=0)return null;if(node.isVisibleToUser()&&node.isEnabled()&&(node.isFocusable()||node.isClickable()))return node;for(int i=0;i<node.getChildCount()&&budget[0]>0;i++){AccessibilityNodeInfo n=first(node.getChild(i),budget);if(n!=null)return n;}return null;}
+              private String move(int direction){AccessibilityNodeInfo root=getRootInActiveWindow();if(root==null)return "Janela sem navegação acessível";AccessibilityNodeInfo from=focused(root);AccessibilityNodeInfo to=from==null?first(root,new int[]{200}):from.focusSearch(direction);if(to==null)return "Sem item nesta direção";return yes(to.performAction(AccessibilityNodeInfo.ACTION_FOCUS)||to.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS));}
+              private String click(){AccessibilityNodeInfo root=getRootInActiveWindow();AccessibilityNodeInfo n=focused(root);if(n==null)return "Selecione um item primeiro";for(int i=0;i<5&&n!=null;i++,n=n.getParent())if(n.isEnabled()&&n.isClickable())return yes(n.performAction(AccessibilityNodeInfo.ACTION_CLICK));return "Item não clicável";}
+              private String text(String text){AccessibilityNodeInfo root=getRootInActiveWindow();AccessibilityNodeInfo n=root==null?null:root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);if(n==null||!n.isEditable()||n.isPassword())return "Selecione um campo editável não protegido";Bundle b=new Bundle();b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,text);return yes(n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,b));}
+          }
+          __HY300_FILE_2__
+          mkdir -p 'app/src/main/java/br/studio/hy300/remote'
+          cat > 'app/src/main/java/br/studio/hy300/remote/Lan.java' <<'__HY300_FILE_3__'
+          package br.studio.hy300.remote;
+          import java.net.*;
+          import java.util.*;
+          import java.io.*;
+          import javax.crypto.spec.SecretKeySpec;
+          
+          final class Lan {
+              final Inet4Address ip; final short prefix; final InetAddress broadcast;
+              Lan(Inet4Address a,short p,InetAddress b){ip=a;prefix=p;broadcast=b;}
+              static boolean privateIp(InetAddress a){if(!(a instanceof Inet4Address))return false;byte[] b=a.getAddress();int x=b[0]&255,y=b[1]&255;return x==10||(x==172&&y>=16&&y<=31)||(x==192&&y==168);}
+              static Inet4Address parse(String s)throws IOException{if(!s.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}"))throw new IOException("Informe um IPv4 local");String[] p=s.split("\\.");byte[] b=new byte[4];for(int i=0;i<4;i++){int v=Integer.parseInt(p[i]);if(v>255)throw new IOException("IP inválido");b[i]=(byte)v;}InetAddress a=InetAddress.getByAddress(b);if(!privateIp(a))throw new IOException("Apenas IP privado permitido");return (Inet4Address)a;}
+              static List<Lan> all(){List<Lan> out=new ArrayList<>();try{Enumeration<NetworkInterface> en=NetworkInterface.getNetworkInterfaces();if(en==null)return out;while(en.hasMoreElements()){NetworkInterface n=en.nextElement();String name=n.getName().toLowerCase(Locale.ROOT);if(!n.isUp()||n.isLoopback()||!(name.startsWith("wlan")||name.startsWith("swlan")||name.startsWith("ap")||name.startsWith("wifi")||name.startsWith("eth")||name.startsWith("softap")))continue;for(InterfaceAddress ia:n.getInterfaceAddresses()){if(privateIp(ia.getAddress())&&ia.getNetworkPrefixLength()>0&&ia.getNetworkPrefixLength()<=32)out.add(new Lan((Inet4Address)ia.getAddress(),ia.getNetworkPrefixLength(),ia.getBroadcast()));}}}catch(Exception ignored){}return out;}
+              static Lan current(){List<Lan> l=all();return l.isEmpty()?null:l.get(0);}
+              boolean contains(InetAddress a){if(!privateIp(a))return false;byte[] x=ip.getAddress(),y=a.getAddress();for(int i=0;i<prefix;i++){int bit=1<<(7-i%8);if((x[i/8]&bit)!=(y[i/8]&bit))return false;}return true;}
+              boolean same(Lan a){return a!=null&&ip.equals(a.ip)&&prefix==a.prefix;}
+              static String request(Inet4Address ip,SecretKeySpec key,String cmd)throws Exception{try(Socket s=new Socket()){s.connect(new InetSocketAddress(ip,Wire.PORT),1800);s.setSoTimeout(3000);DataInputStream in=new DataInputStream(s.getInputStream());DataOutputStream out=new DataOutputStream(s.getOutputStream());byte[] challenge=Wire.open(key,"challenge",Wire.read(in));if(challenge.length!=16)throw new IOException("Resposta inválida");Wire.write(out,Wire.seal(key,"command",Wire.payload(challenge,cmd)));return Wire.verify(challenge,Wire.open(key,"answer",Wire.read(in)));}}
+              static Inet4Address discover(SecretKeySpec key)throws Exception{byte[] challenge=Wire.random(16),query=Wire.seal(key,"find",challenge);try(DatagramSocket s=new DatagramSocket()){s.setBroadcast(true);s.setSoTimeout(300);Set<InetAddress> destinations=new HashSet<>();for(Lan l:all())if(l.broadcast!=null)destinations.add(l.broadcast);destinations.add(InetAddress.getByName("255.255.255.255"));long deadline=System.nanoTime()+2500000000L;for(int i=0;i<3;i++){for(InetAddress dst:destinations)try{s.send(new DatagramPacket(query,query.length,dst,Wire.DISCOVERY_PORT));}catch(IOException ignored){}for(int j=0;j<3&&System.nanoTime()<deadline;j++){try{byte[] buf=new byte[Wire.MAX];DatagramPacket p=new DatagramPacket(buf,buf.length);s.receive(p);if(!privateIp(p.getAddress()))continue;byte[] r=Wire.open(key,"found",Arrays.copyOf(buf,p.getLength()));if(java.security.MessageDigest.isEqual(r,challenge))return (Inet4Address)p.getAddress();}catch(Exception ignored){}}}}throw new IOException("Receptor não localizado; informe o IP exibido no projetor");}
+              private Lan(){ip=null;prefix=0;broadcast=null;}
+          }
+          __HY300_FILE_3__
+          mkdir -p 'app/src/main/java/br/studio/hy300/remote'
+          cat > 'app/src/main/java/br/studio/hy300/remote/MainActivity.java' <<'__HY300_FILE_4__'
+          package br.studio.hy300.remote;
+          import android.app.*;
+          import android.os.*;
+          import android.content.*;
+          import android.graphics.Typeface;
+          import android.graphics.drawable.GradientDrawable;
+          import android.provider.Settings;
+          import android.view.*;
+          import android.widget.*;
+          import java.net.Inet4Address;
+          import java.util.concurrent.*;
+          import javax.crypto.spec.SecretKeySpec;
+          
+          public class MainActivity extends Activity {
+              static final int BG=0xff10161d, PANEL=0xff202c39, BLUE=0xff8ebcdd, WHITE=0xffe4edf5;
+              SharedPreferences prefs; LinearLayout body; TextView status; EditText ip, code, text;
+              final ExecutorService network=Executors.newSingleThreadExecutor();
+              boolean busy=false; int screen=0; String role=""; final Handler h=new Handler(Looper.getMainLooper());
+              final Runnable refresh=new Runnable(){public void run(){if("projector".equals(role)&&status!=null){Lan l=Lan.current();status.setText((BridgeService.instance==null?"Permissão de acessibilidade desativada":BridgeService.state)+"\nIP: "+(l==null?"Sem Wi-Fi local":l.ip.getHostAddress()));}h.postDelayed(this,1000);}};
+              @Override public void onCreate(Bundle b){super.onCreate(b);prefs=getSharedPreferences("studio",MODE_PRIVATE);role="phone";render();h.post(refresh);}
+              @Override public void onDestroy(){h.removeCallbacks(refresh);network.shutdownNow();super.onDestroy();}
+              @Override protected void onResume(){super.onResume();if(BridgeService.instance!=null)BridgeService.instance.sync();}
+              int dp(int n){return (int)(getResources().getDisplayMetrics().density*n+.5f);}
+              GradientDrawable shape(int c){GradientDrawable d=new GradientDrawable();d.setColor(c);d.setCornerRadius(dp(13));return d;}
+              TextView label(String s,int size,int color){TextView t=new TextView(this);t.setText(s);t.setTextSize(size);t.setTextColor(color);t.setPadding(dp(4),dp(8),dp(4),dp(8));return t;}
+              void line(String s,int size,int color){body.addView(label(s,size,color));}
+              Button button(String title,Runnable action){Button b=new Button(this);b.setAllCaps(false);b.setText(title);b.setTextColor(WHITE);b.setTextSize(16);b.setBackgroundTintList(android.content.res.ColorStateList.valueOf(PANEL));b.setMinHeight(dp(52));b.setOnClickListener(v->action.run());return b;}
+              void add(String s,Runnable r){LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.setMargins(0,dp(3),0,dp(3));body.addView(button(s,r),p);}
+              void row(String[] titles,Runnable[] actions){LinearLayout row=new LinearLayout(this);for(int i=0;i<titles.length;i++){LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(58),1);p.setMargins(dp(3),dp(3),dp(3),dp(3));if(titles[i].isEmpty())row.addView(new View(this),p);else row.addView(button(titles[i],actions[i]),p);}body.addView(row);}
+              EditText field(String hint,String value){EditText e=new EditText(this);e.setSingleLine();e.setTextColor(WHITE);e.setHintTextColor(BLUE);e.setTextSize(16);e.setHint(hint);e.setText(value);e.setPadding(dp(12),dp(12),dp(12),dp(12));e.setBackground(shape(PANEL));LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.setMargins(0,dp(5),0,dp(5));body.addView(e,p);return e;}
+              void render(){screen++;busy=false;ScrollView s=new ScrollView(this);s.setFillViewport(true);body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(dp(20),dp(15),dp(20),dp(24));body.setBackgroundColor(BG);s.addView(body);setContentView(s);TextView title=label("H O R I Z O N",25,WHITE);title.setGravity(Gravity.CENTER);title.setTypeface(Typeface.DEFAULT,Typeface.BOLD);body.addView(title);TextView sub=label("STUDIO LINK  •  REMOTE EDITION 1.2",12,0xff8299ff);sub.setGravity(Gravity.CENTER);body.addView(sub);if("projector".equals(role))receiver();else if("phone".equals(role))remote();else{line("Escolha o aparelho onde está instalando.",17,WHITE);add("Este aparelho é o projetor HY300",()->select("projector"));add("Este aparelho é o celular",()->select("phone"));}}
+              void select(String r){role=r;prefs.edit().putString("role",r).putBoolean("receiver",false).apply();if(BridgeService.instance!=null)BridgeService.instance.sync();render();}
+              void receiver(){line("RECEPTOR DO PROJETOR",17,BLUE);line("Funciona sem notebook. Use somente Wi-Fi isolado, sem internet. O serviço de acessibilidade executa apenas os comandos locais autorizados; não registra telas ou eventos.",15,WHITE);status=label("Aguardando serviço",17,BLUE);body.addView(status);if(prefs.getString("receiverCode","").isEmpty())prefs.edit().putString("receiverCode",Wire.code()).apply();add("1. Ativar receptor",()->{new AlertDialog.Builder(this).setTitle("Rede local isolada").setMessage("Ative somente em rede privada isolada, sem internet. O firmware original continua vulnerável. Você autoriza o controle de navegação e áudio pelo seu celular pareado?").setNegativeButton("Cancelar",null).setPositiveButton("Ativar",(d,w)->{prefs.edit().putBoolean("receiver",true).apply();if(BridgeService.instance!=null)BridgeService.instance.sync();else startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));}).show();});add("2. Exibir código de pareamento",()->{String c=prefs.getString("receiverCode","");String shown=c.replaceAll("(.{4})(?!$)","$1-");new AlertDialog.Builder(this).setTitle("Código privado — não compartilhe").setMessage(shown+"\n\nDigite uma única vez no celular. O IP aparece na tela anterior.").setPositiveButton("Fechar",null).show();});add("Desativar receptor",()->{prefs.edit().putBoolean("receiver",false).apply();if(BridgeService.instance!=null)BridgeService.instance.sync();status.setText("Receptor desativado");});add("Revogar pareamento / gerar outro código",()->new AlertDialog.Builder(this).setTitle("Revogar todos os controles?").setMessage("O celular precisará ser pareado novamente.").setNegativeButton("Cancelar",null).setPositiveButton("Revogar",(d,w)->{prefs.edit().putString("receiverCode",Wire.code()).apply();if(BridgeService.instance!=null)BridgeService.instance.sync();}).show());add("Abrir Horizon",()->{try{startActivity(new Intent().setClassName("br.studio.hy300","br.studio.hy300.MainActivity"));}catch(Exception e){status.setText("Launcher não encontrado");}});add("Trocar função deste aparelho",()->select(""));}
+          
+              LinearLayout settingsPanel, keyboardPanel;
+              LinearLayout vertical(){LinearLayout x=new LinearLayout(this);x.setOrientation(LinearLayout.VERTICAL);return x;}
+              android.graphics.drawable.Drawable remoteShape(int top,int bottom,int radius){GradientDrawable d=new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{top,bottom});d.setCornerRadius(dp(radius));d.setStroke(dp(1),0xff404a62);return d;}
+              Button remoteButton(String label,String desc,Runnable action,boolean accent,boolean round){Button b=new Button(this);b.setAllCaps(false);b.setText(label);b.setTextSize(round?24:16);b.setTextColor(0xfff1f4ff);b.setContentDescription(desc);b.setPadding(dp(3),0,dp(3),0);b.setMinWidth(0);b.setMinimumWidth(0);b.setMinHeight(0);b.setMinimumHeight(0);b.setStateListAnimator(null);android.graphics.drawable.StateListDrawable states=new android.graphics.drawable.StateListDrawable();states.addState(new int[]{android.R.attr.state_pressed},remoteShape(0xff8299ff,0xff424fb2,round?100:16));states.addState(new int[]{android.R.attr.state_focused},remoteShape(0xff4a5fbd,0xff29375c,round?100:16));states.addState(new int[]{},remoteShape(accent?0xff687cf4:0xff343e53,accent?0xff414bc0:0xff202636,round?100:16));b.setBackground(states);b.setOnClickListener(v->action.run());return b;}
+              void remoteRow(String[] titles,String[] descriptions,Runnable[] actions){LinearLayout r=new LinearLayout(this);for(int i=0;i<titles.length;i++){LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(58),1);p.setMargins(dp(4),dp(4),dp(4),dp(4));r.addView(remoteButton(titles[i],descriptions[i],actions[i],false,false),p);}body.addView(r);}
+              void place(FrameLayout ring,String title,String desc,String cmd,int gravity,int margin,int size,boolean center){FrameLayout.LayoutParams p=new FrameLayout.LayoutParams(dp(size),dp(size),gravity);p.setMargins(dp(margin),dp(margin),dp(margin),dp(margin));ring.addView(remoteButton(title,desc,()->send(cmd),center,true),p);}
+              void toggle(View panel){panel.setVisibility(panel.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE);}
+              void remote(){
+                  body.setBackgroundColor(0xff0b101b);
+                  status=label("Desconectado",14,0xff9edbc7);status.setGravity(Gravity.CENTER);status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);body.addView(status);
+                  boolean saved=!prefs.getString("phoneCode","").isEmpty();
+                  remoteRow(new String[]{"Conexão","Teclado"},new String[]{"Configurar conexão","Abrir teclado remoto"},new Runnable[]{()->toggle(settingsPanel),()->toggle(keyboardPanel)});
+                  settingsPanel=vertical();settingsPanel.setPadding(dp(8),dp(4),dp(8),dp(8));body.addView(settingsPanel);LinearLayout root=body;body=settingsPanel;
+                  ip=field("IP do projetor (opcional)",prefs.getString("phoneIP",""));ip.setInputType(android.text.InputType.TYPE_CLASS_PHONE);
+                  code=field("Código de pareamento (32 caracteres)",prefs.getString("phoneCode",""));code.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+                  add(saved?"Reconectar / localizar projetor":"Parear e conectar",()->connect());
+                  add("Esquecer pareamento",()->new AlertDialog.Builder(this).setTitle("Esquecer pareamento?").setMessage("Será necessário informar o código novamente.").setNegativeButton("Cancelar",null).setPositiveButton("Esquecer",(d,w)->{prefs.edit().remove("phoneCode").remove("phoneIP").apply();render();}).show());body=root;settingsPanel.setVisibility(saved?View.GONE:View.VISIBLE);
+                  int available=(int)(getResources().getDisplayMetrics().widthPixels/getResources().getDisplayMetrics().density)-40;
+                  int ringSize=Math.max(184,Math.min(294,available-8)),direction=Math.min(65,ringSize/4),center=Math.min(94,ringSize/3),margin=8;
+                  FrameLayout ring=new FrameLayout(this);ring.setBackground(remoteShape(0xff30394d,0xff171d29,200));LinearLayout.LayoutParams rp=new LinearLayout.LayoutParams(dp(ringSize),dp(ringSize));rp.gravity=Gravity.CENTER;rp.setMargins(0,dp(12),0,dp(12));body.addView(ring,rp);
+                  place(ring,"⌃","Para cima","up",Gravity.TOP|Gravity.CENTER_HORIZONTAL,margin,direction,false);
+                  place(ring,"⌄","Para baixo","down",Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL,margin,direction,false);
+                  place(ring,"‹","Para esquerda","left",Gravity.LEFT|Gravity.CENTER_VERTICAL,margin,direction,false);
+                  place(ring,"›","Para direita","right",Gravity.RIGHT|Gravity.CENTER_VERTICAL,margin,direction,false);
+                  place(ring,"OK","Confirmar","ok",Gravity.CENTER,0,center,true);
+                  remoteRow(new String[]{"↩ Voltar","⌂ Início","Horizon"},new String[]{"Voltar","Início","Abrir Horizon"},new Runnable[]{()->send("back"),()->send("home"),()->send("horizon")});
+                  remoteRow(new String[]{"Vol −","Mudo","Vol +"},new String[]{"Diminuir volume","Alternar mudo","Aumentar volume"},new Runnable[]{()->send("voldown"),()->send("mute"),()->send("volup")});
+                  remoteRow(new String[]{"▶ / Ⅱ   Reprodução"},new String[]{"Reproduzir ou pausar"},new Runnable[]{()->send("play")});
+                  keyboardPanel=vertical();body.addView(keyboardPanel);body=keyboardPanel;
+                  text=field("Texto (não use senhas)","");text.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(100)});
+                  add("Enviar texto",()->{String t=text.getText().toString();if(t.isEmpty())status.setText("Digite um texto");else send("text:"+t);});
+                  line("O texto substitui o campo editável em foco.",13,BLUE);body=root;keyboardPanel.setVisibility(View.GONE);
+                  line("Controle local • use rede privada isolada. Setas e OK dependem da acessibilidade de cada aplicativo.",12,0xffa0abc3);
+                  if(saved){final int current=screen;h.postDelayed(()->{if(screen==current&&"phone".equals(role)&&!busy)connect();},300);}
+              }
+              void connect(){if(busy)return;String c=Wire.normalize(code.getText().toString()),address=ip.getText().toString().trim();SecretKeySpec key;try{key=Wire.key(c);}catch(Exception e){status.setText("Digite os 32 caracteres exibidos no projetor");return;}busy=true;int id=screen;status.setText("Localizando receptor…");network.execute(()->{try{Inet4Address found=null;if(!address.isEmpty())try{Inet4Address a=Lan.parse(address);if("OK".equals(Lan.request(a,key,"ping")))found=a;}catch(Exception ignored){}if(found==null){found=Lan.discover(key);if(!"OK".equals(Lan.request(found,key,"ping")))throw new java.io.IOException();}final String result=found.getHostAddress();runOnUiThread(()->{if(screen!=id)return;prefs.edit().putString("phoneIP",result).putString("phoneCode",c).apply();ip.setText(result);status.setText("Conectado • "+result);busy=false;});}catch(Exception e){runOnUiThread(()->{if(screen!=id)return;status.setText("Não conectado. Confira o receptor, código e IP. Se a descoberta falhar, use o IP mostrado na TV.");busy=false;});}});}
+              void send(String cmd){if(busy)return;String c=prefs.getString("phoneCode",""),a=prefs.getString("phoneIP","");if(c.isEmpty()||a.isEmpty()){status.setText("Pareie primeiro");return;}busy=true;int id=screen;network.execute(()->{String result;try{result=Lan.request(Lan.parse(a),Wire.key(c),cmd);}catch(Exception e){result="Sem resposta — reconecte (comando não repetido)";}String response=result;runOnUiThread(()->{if(screen!=id)return;status.setText("OK".equals(response)?"Conectado • comando enviado":response);busy=false;});});}
+          }
+          __HY300_FILE_4__
+          mkdir -p 'app/src/main/java/br/studio/hy300/remote'
+          cat > 'app/src/main/java/br/studio/hy300/remote/Wire.java' <<'__HY300_FILE_5__'
+          package br.studio.hy300.remote;
+          
+          import java.io.*;
+          import java.nio.charset.StandardCharsets;
+          import java.security.MessageDigest;
+          import java.security.SecureRandom;
+          import java.util.Arrays;
+          import java.util.Locale;
+          import javax.crypto.Cipher;
+          import javax.crypto.spec.GCMParameterSpec;
+          import javax.crypto.spec.SecretKeySpec;
+          
+          /** Small authenticated binary protocol. No plaintext commands or password logs. */
+          public final class Wire {
+              public static final int PORT=8770, DISCOVERY_PORT=8771, MAX=1024;
+              private static final SecureRandom RANDOM=new SecureRandom();
+              public static byte[] random(int n){byte[] b=new byte[n];RANDOM.nextBytes(b);return b;}
+              public static String code(){StringBuilder s=new StringBuilder();for(byte b:random(16))s.append(String.format(Locale.ROOT,"%02X",b&255));return s.toString();}
+              public static String normalize(String s){return s.replaceAll("[\\s-]","").toUpperCase(Locale.ROOT);}
+              public static SecretKeySpec key(String code){String s=normalize(code);if(!s.matches("[0-9A-F]{32}"))throw new IllegalArgumentException("Código precisa de 32 caracteres hexadecimais");byte[] b=new byte[16];for(int i=0;i<16;i++)b[i]=(byte)Integer.parseInt(s.substring(2*i,2*i+2),16);return new SecretKeySpec(b,"AES");}
+              public static byte[] seal(SecretKeySpec k,String kind,byte[] p)throws Exception{if(p.length>MAX-28)throw new IOException("Pacote grande");byte[] nonce=random(12);Cipher c=Cipher.getInstance("AES/GCM/NoPadding");c.init(Cipher.ENCRYPT_MODE,k,new GCMParameterSpec(128,nonce));c.updateAAD(("HORIZON-LINK-1/"+kind).getBytes(StandardCharsets.US_ASCII));return join(nonce,c.doFinal(p));}
+              public static byte[] open(SecretKeySpec k,String kind,byte[] p)throws Exception{if(p.length<28||p.length>MAX)throw new IOException("Pacote inválido");Cipher c=Cipher.getInstance("AES/GCM/NoPadding");c.init(Cipher.DECRYPT_MODE,k,new GCMParameterSpec(128,Arrays.copyOf(p,12)));c.updateAAD(("HORIZON-LINK-1/"+kind).getBytes(StandardCharsets.US_ASCII));return c.doFinal(Arrays.copyOfRange(p,12,p.length));}
+              public static byte[] join(byte[] a,byte[] b){byte[] o=Arrays.copyOf(a,a.length+b.length);System.arraycopy(b,0,o,a.length,b.length);return o;}
+              public static byte[] payload(byte[] challenge,String text){return join(challenge,text.getBytes(StandardCharsets.UTF_8));}
+              public static String verify(byte[] challenge,byte[] message)throws IOException{if(challenge.length!=16||message.length<16||!MessageDigest.isEqual(challenge,Arrays.copyOf(message,16)))throw new IOException("Desafio inválido");return new String(message,16,message.length-16,StandardCharsets.UTF_8);}
+              public static void write(DataOutputStream d,byte[] b)throws IOException{if(b.length>MAX)throw new IOException();d.writeInt(b.length);d.write(b);d.flush();}
+              public static byte[] read(DataInputStream d)throws IOException{int n=d.readInt();if(n<28||n>MAX)throw new IOException("Tamanho inválido");byte[] b=new byte[n];d.readFully(b);return b;}
+              private Wire(){}
+          }
+          __HY300_FILE_5__
+          mkdir -p 'app/src/main/res/drawable'
+          cat > 'app/src/main/res/drawable/studio_icon.xml' <<'__HY300_FILE_6__'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+           <path android:fillColor="#10161D" android:pathData="M0,0h108v108h-108z"/>
+           <path android:fillColor="#E4EDF5" android:pathData="M14,30h9v20h18v-20h9v48h-9v-19h-18v19h-9z"/>
+           <path android:fillColor="#8EBCDD" android:pathData="M55,30h10l12,19 12,-19h10l-17,28v20h-10v-20z"/>
+          </vector>
+          __HY300_FILE_6__
+          mkdir -p 'app/src/main/res/values'
+          cat > 'app/src/main/res/values/strings.xml' <<'__HY300_FILE_7__'
+          <resources><string name="accessibility_description">Permite que o controle Studio Link pareado execute navegação, cliques e edição de campos não protegidos. Não coleta eventos, imagens nem senhas. Receptor local ativado separadamente no aplicativo.</string></resources>
+          __HY300_FILE_7__
+          mkdir -p 'app/src/main/res/xml'
+          cat > 'app/src/main/res/xml/accessibility.xml' <<'__HY300_FILE_8__'
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityEventTypes="typeWindowStateChanged"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:accessibilityFlags="flagRetrieveInteractiveWindows"
+              android:canRetrieveWindowContent="true"
+              android:description="@string/accessibility_description" android:notificationTimeout="100"/>
+          __HY300_FILE_8__
+          mkdir -p '.'
+          cat > 'build.gradle' <<'__HY300_FILE_9__'
+          plugins { id 'com.android.application' version '8.7.3' apply false }
+          __HY300_FILE_9__
+          mkdir -p 'installer'
+          cat > 'installer/Instalar-no-projetor.cmd' <<'__HY300_FILE_10__'
+          @echo off
+          cd /d "%~dp0"
+          py install_projector.py
+          pause
+          __HY300_FILE_10__
+          mkdir -p 'installer'
+          cat > 'installer/LEIA-ME.txt' <<'__HY300_FILE_11__'
+          HY300 STUDIO LINK 1.1 — STANDALONE RC1
+          
+          Instale o mesmo Studio-Link.apk no projetor (modo projetor) e no Samsung (modo celular). O Launcher Horizon existente não é substituído. No Windows, o instalador incluído usa o ADB e Python que você já tem, exige a rede isolada e confere o modelo t950s_be311. No celular, abra o APK e autorize a instalação da fonte confiável usada para abrir o arquivo, se solicitado.
+          
+          1. Projetor: abra Studio Link, escolha projetor, toque Ativar receptor. Nas configurações de acessibilidade do Android, habilite apenas Studio Link — Controle local, se concordar com o acesso. Volte ao aplicativo. Confirme que o receptor mostra o IP local.
+          2. Projetor: toque Exibir código de pareamento. O código aleatório de 32 caracteres é privado. Não o envie ao chat ou ao GitHub.
+          3. Samsung: abra Studio Link, escolha celular, digite o código uma vez. Digite também o IP exibido na TV se a descoberta automática falhar. Toque Parear e conectar. O app salva o pareamento após confirmação criptográfica.
+          4. Teste com o notebook desligado: setas, OK, voltar, início, volume, mídia, texto em campo não protegido e botão Horizon. As ações de foco e mídia dependem de cada app. O texto substitui o campo em foco; nunca digite senhas.
+          5. Reinicie normalmente o projetor em outro momento e verifique se o serviço de acessibilidade permanece habilitado. Se não iniciar automaticamente, abra Studio Link e ative o receptor novamente. A descoberta via broadcast depende da rede; se necessário, atualize apenas o IP.
+          
+          Sem ADB em tempo de uso, sem servidor Python, sem root adicional e sem acesso remoto pela internet. O receptor tem comandos fixos, criptografia AES-GCM, desafio aleatório por conexão e chave privada de 128 bits. Não é uma auditoria independente de segurança. O firmware original continua vulnerável; mantenha a rede isolada, sem compartilhamento de dados móveis/internet. O ADB original não é desativado automaticamente por este app.
+          
+          Se quiser parar: no projetor toque Desativar receptor e, se preferir, desligue o serviço Studio Link em Acessibilidade. Revogar pareamento troca a chave. Para remover, desinstale somente Studio Link. O Launcher antigo permanece intacto. Não alteramos o launcher padrão do Android. A assinatura desta compilação de teste é debug e pode mudar em futuras builds; não remova uma instalação para atualizá-la sem avaliar a perda de configurações.
+          
+          Estado: RC1 — compilação Android e testes reais pendentes. O protocolo foi testado em Java local, incluindo rejeição de chave errada, adulteração e replay de comando em desafio diferente. A descoberta automática e a acessibilidade ainda precisam de validação nos dois aparelhos.
+          __HY300_FILE_11__
+          mkdir -p 'installer'
+          cat > 'installer/install_projector.py' <<'__HY300_FILE_12__'
+          """One-time install of the distinct Studio Link APK; never uninstalls anything."""
+          from pathlib import Path
+          import ipaddress
+          import subprocess
+          import sys
+          
+          ADB = Path(r'C:\platform-tools\adb.exe')
+          APK = Path(__file__).resolve().with_name('Studio-Link.apk')
+          
+          def run(*args, timeout=30):
+              p = subprocess.run([str(ADB), *args], capture_output=True, text=True, errors='replace', timeout=timeout)
+              return p.returncode, (p.stdout + p.stderr).strip()
+          
+          def main():
+              print('HY300 STUDIO LINK — instalacao unica no projetor')
+              if not ADB.is_file() or not APK.is_file():
+                  raise RuntimeError('ADB ou Studio-Link.apk nao encontrado. Extraia todos os arquivos juntos.')
+              if input('Confirma Wi-Fi isolado, sem internet, apenas aparelhos autorizados? [SIM]: ').strip().upper() != 'SIM':
+                  print('Cancelado.'); return
+              ip = ipaddress.IPv4Address(input('IP atual do projetor [10.154.25.182]: ').strip() or '10.154.25.182')
+              if not any(ip in ipaddress.IPv4Network(n) for n in ('10.0.0.0/8','172.16.0.0/12','192.168.0.0/16')):
+                  raise RuntimeError('Use apenas IPv4 local privado.')
+              dest=f'{ip}:5555'
+              _, msg=run('connect',dest); print(msg)
+              if run('-s',dest,'get-state')[1] != 'device':
+                  run('disconnect',dest); _,msg=run('connect',dest); print(msg)
+              if run('-s',dest,'get-state')[1] != 'device': raise RuntimeError('ADB offline. Confira o IP e a rede.')
+              if run('-s',dest,'shell','getprop','ro.product.model')[1] != 't950s_be311': raise RuntimeError('Modelo diferente do HY300 validado. Instalacao cancelada.')
+              rc,msg=run('-s',dest,'install','-r',str(APK),timeout=180); print(msg)
+              if rc or 'Success' not in msg: raise RuntimeError('Instalacao falhou. Nenhum aplicativo sera removido automaticamente.')
+              _,msg=run('-s',dest,'shell','am','start','-n','br.studio.hy300.remote/.MainActivity'); print(msg)
+              print('Instalado. Escolha o modo projetor e autorize o receptor na tela do HY300.')
+          if __name__=='__main__':
+              try: main()
+              except Exception as e: print('Atencao:',e); sys.exit(1)
+          __HY300_FILE_12__
+          mkdir -p '.'
+          cat > 'settings.gradle' <<'__HY300_FILE_13__'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS); repositories { google(); mavenCentral() } }
+          rootProject.name = 'HY300Standalone'
+          include ':app'
+          __HY300_FILE_13__
+      - name: Compilar e assinar Remote Edition
+        shell: bash
+        env:
+          HORIZON_KEYSTORE_BASE64: ${{ secrets.HORIZON_KEYSTORE_BASE64 }}
+          HORIZON_STORE_PASSWORD: ${{ secrets.HORIZON_STORE_PASSWORD }}
+          HORIZON_KEY_ALIAS: ${{ secrets.HORIZON_KEY_ALIAS }}
+          HORIZON_KEY_PASSWORD: ${{ secrets.HORIZON_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          export HORIZON_KEYSTORE_PATH="$RUNNER_TEMP/remote-release.jks"
+          trap 'rm -f "$HORIZON_KEYSTORE_PATH"' EXIT
+          printf '%s' "$HORIZON_KEYSTORE_BASE64" | base64 --decode > "$HORIZON_KEYSTORE_PATH"
+          unset HORIZON_KEYSTORE_BASE64
+          gradle --no-daemon -p "$RUNNER_TEMP/hy300-standalone" :app:assembleRelease
+          mkdir -p "$RUNNER_TEMP/remote-edition"
+          cd "$RUNNER_TEMP/remote-edition"
+          cp "$RUNNER_TEMP/hy300-standalone/app/build/outputs/apk/release/app-release.apk" Studio-Link-Remote-1.2.apk
+          apksigner="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n1)"
+          "$apksigner" verify --verbose --print-certs Studio-Link-Remote-1.2.apk | tee "$RUNNER_TEMP/remote-cert.txt"
+          grep -F "certificate SHA-256 digest: 9d33d5639589fbe3b87a0bd0bfe595a0e932a1c927cdf7c523e12abc2e1d9684" "$RUNNER_TEMP/remote-cert.txt"
+          sha256sum Studio-Link-Remote-1.2.apk > Studio-Link-Remote-1.2.apk.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Studio-Link-Remote-1.2-signed
+          path: ${{ runner.temp }}/remote-edition/
+          if-no-files-found: error
