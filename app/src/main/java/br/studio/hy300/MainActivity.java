@@ -1,35 +1,50 @@
 package br.studio.hy300;
-import android.app.Activity;
+import android.app.*;
 import android.os.Bundle;
-import android.content.Intent;
+import android.content.*;
 import android.content.pm.ResolveInfo;
 import android.graphics.Color;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.drawable.BitmapDrawable;
+import java.io.*;
+import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.provider.Settings;
-import android.view.View;
+import android.view.*;
 import android.widget.*;
 import java.util.*;
+
 public class MainActivity extends Activity {
- LinearLayout body; int theme=0; String mode="Cinema";
- int[] backgrounds={0xff101722,0xff171717,0xff161129,0xff10231d};
- int[] accents={0xff254d78,0xff414141,0xff51377c,0xff285b47};
- @Override public void onCreate(Bundle b){super.onCreate(b); theme=getPreferences(0).getInt("theme",0); mode=getPreferences(0).getString("mode","Cinema"); render();}
+ LinearLayout body; int theme; String mode; boolean showHidden=false; String filter="Todos"; String focusKey="";
+ final int[] backgrounds={0xff10161d,0xff171717,0xff211633,0xff10271e};
+ final int[] accents={0xff395d77,0xff424242,0xff624483,0xff28634c};
+ final String[] themes={"Hybrid","Carbon","Aurora","Forest"};
+ @Override public void onCreate(Bundle b){super.onCreate(b);theme=Math.max(0,Math.min(3,getPreferences(0).getInt("theme",0)));mode=getPreferences(0).getString("mode","Cinema");render();}
+ @Override public void onWindowFocusChanged(boolean f){super.onWindowFocusChanged(f);if(f) immersive();}
+ void immersive(){getWindow().getDecorView().setSystemUiVisibility(5894);}
  int dp(int n){return (int)(n*getResources().getDisplayMetrics().density+.5f);}
- GradientDrawable bg(int c){GradientDrawable d=new GradientDrawable();d.setColor(c);d.setCornerRadius(dp(8));return d;}
- Button button(String s,Runnable r){Button b=new Button(this);b.setText(s);b.setAllCaps(false);b.setTextColor(Color.WHITE);b.setTextSize(16);b.setFocusable(true);StateListDrawable d=new StateListDrawable();d.addState(new int[]{android.R.attr.state_focused},bg(0xff426da5));d.addState(new int[]{},bg(accents[theme]));b.setBackground(d);b.setOnClickListener(v->r.run());return b;}
- void text(String s,int size){TextView t=new TextView(this);t.setText(s);t.setTextColor(Color.WHITE);t.setTextSize(size);t.setPadding(0,dp(6),0,dp(6));body.addView(t);}
- void row(String[] names,Runnable[] actions){LinearLayout l=new LinearLayout(this);l.setOrientation(0);for(int i=0;i<names.length;i++){Button b=button(names[i],actions[i]);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(48),1);p.setMargins(dp(3),dp(3),dp(3),dp(3));l.addView(b,p);}body.addView(l);}
- void setMode(String m){mode=m;getPreferences(0).edit().putString("mode",m).apply();render();}
- void launch(Intent i){try{startActivity(i);}catch(Exception e){Toast.makeText(this,"Função indisponível neste firmware",Toast.LENGTH_SHORT).show();}}
- Set<String> favorites(){return new HashSet<>(getPreferences(0).getStringSet("favorites",new HashSet<String>()));}
- void toggleFavorite(String pkg){Set<String> f=favorites();if(!f.add(pkg))f.remove(pkg);getPreferences(0).edit().putStringSet("favorites",f).apply();render();}
- void appRow(List<ResolveInfo> entries){LinearLayout l=new LinearLayout(this);l.setOrientation(0);for(ResolveInfo ri:entries){String pkg=ri.activityInfo.packageName;Button b=button((favorites().contains(pkg)?"★ ":"")+ri.loadLabel(getPackageManager()),()->launch(new Intent(Intent.ACTION_MAIN).setClassName(pkg,ri.activityInfo.name)));b.setOnLongClickListener(v->{toggleFavorite(pkg);return true;});LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(62),1);p.setMargins(dp(3),dp(3),dp(3),dp(3));l.addView(b,p);}body.addView(l);}
- void render(){ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);body=new LinearLayout(this);body.setOrientation(1);body.setPadding(dp(24),dp(12),dp(24),dp(12));body.setBackgroundColor(backgrounds[theme]);scroll.addView(body);setContentView(scroll);
- text("HY300 STUDIO 0.2  /  "+mode,26);row(new String[]{"Cinema","Desempenho","Apresentação"},new Runnable[]{()->setMode("Cinema"),()->setMode("Desempenho"),()->setMode("Apresentação")});
- row(new String[]{"Configurações","Tema","Voltar ao sistema"},new Runnable[]{()->launch(new Intent(Settings.ACTION_SETTINGS)),()->{theme=(theme+1)%backgrounds.length;getPreferences(0).edit().putInt("theme",theme).apply();render();},()->finish()});
- text("Aplicativos instalados",20);Map<String,ResolveInfo> apps=new TreeMap<>();for(String category:new String[]{Intent.CATEGORY_LEANBACK_LAUNCHER,Intent.CATEGORY_LAUNCHER}){Intent q=new Intent(Intent.ACTION_MAIN).addCategory(category);for(ResolveInfo ri:getPackageManager().queryIntentActivities(q,0)){if(!ri.activityInfo.packageName.equals(getPackageName()))apps.put(ri.loadLabel(getPackageManager()).toString()+" — "+ri.activityInfo.packageName,ri);}}
- List<ResolveInfo> sorted=new ArrayList<>(apps.values());Set<String> f=favorites();sorted.sort((x,y)->Boolean.compare(f.contains(y.activityInfo.packageName),f.contains(x.activityInfo.packageName)));text("Mantenha OK pressionado para marcar ou remover favoritos.",12);for(int i=0;i<sorted.size();i+=3)appRow(sorted.subList(i,Math.min(i+3,sorted.size())));
- text("Protótipo: modos alteram a apresentação, não o desempenho físico.",12);
+ GradientDrawable shape(int c,boolean focus){GradientDrawable d=new GradientDrawable();d.setColor(c);d.setCornerRadius(dp(12));if(focus)d.setStroke(dp(3),0xfff5f8ff);return d;}
+ void style(View v,String key){StateListDrawable d=new StateListDrawable();d.addState(new int[]{android.R.attr.state_focused},shape(accents[theme],true));d.addState(new int[]{},shape(0xff202c39,false));v.setBackground(d);v.setFocusable(true);v.setOnFocusChangeListener((w,f)->{if(f)focusKey=key;});if(key.equals(focusKey))v.post(()->v.requestFocus());}
+ TextView label(String s,int size,boolean bold){TextView t=new TextView(this);t.setText(s);t.setTextColor(Color.WHITE);t.setTextSize(size);if(bold)t.setTypeface(Typeface.DEFAULT,Typeface.BOLD);return t;}
+ void heading(String s,int size){TextView t=label(s,size,true);t.setPadding(dp(4),dp(12),0,dp(6));body.addView(t);}
+ Set<String> set(String k){return new HashSet<>(getPreferences(0).getStringSet(k,Collections.emptySet()));}
+ void toggle(String k,String p){Set<String> s=set(k);if(!s.add(p))s.remove(p);getPreferences(0).edit().putStringSet(k,s).apply();render();}
+ void launch(Intent i){try{startActivity(i);}catch(Exception e){Toast.makeText(this,"Função indisponível",Toast.LENGTH_SHORT).show();}}
+ void modes(){String[] m={"Cinema","Desempenho","Apresentação"};new AlertDialog.Builder(this).setTitle("Modo visual").setSingleChoiceItems(m,Arrays.asList(m).indexOf(mode),(d,i)->{mode=m[i];getPreferences(0).edit().putString("mode",mode).apply();d.dismiss();render();}).setNegativeButton("Cancelar",null).show();}
+ void themeMenu(){new AlertDialog.Builder(this).setTitle("Tema").setSingleChoiceItems(themes,theme,(d,i)->{theme=i;getPreferences(0).edit().putInt("theme",i).apply();d.dismiss();render();}).setNegativeButton("Cancelar",null).show();}
+ void actions(ResolveInfo ri){String p=ri.activityInfo.packageName;String[] a={set("favorites").contains(p)?"Remover favorito":"Adicionar favorito",set("hidden").contains(p)?"Mostrar na tela inicial":"Ocultar da tela inicial","Informações do aplicativo"};new AlertDialog.Builder(this).setTitle(ri.loadLabel(getPackageManager())).setItems(a,(d,i)->{if(i==0)toggle("favorites",p);else if(i==1)toggle("hidden",p);else launch(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,android.net.Uri.parse("package:"+p)));}).setNegativeButton("Cancelar",null).show();}
+ void shortcut(LinearLayout row,String s,Runnable r){Button b=new Button(this);b.setAllCaps(false);b.setText(s);b.setTextColor(Color.WHITE);b.setTextSize(13);style(b,"shortcut:"+s);b.setOnClickListener(v->r.run());LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(43),1);p.setMargins(dp(4),dp(4),dp(4),dp(4));row.addView(b,p);}
+ void tiles(List<ResolveInfo> list,String section){int cols=mode.equals("Apresentação")?4:5;for(int i=0;i<list.size();i+=cols){LinearLayout row=new LinearLayout(this);body.addView(row);for(int j=0;j<cols;j++){LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(91),1);p.setMargins(dp(4),dp(4),dp(4),dp(4));if(i+j>=list.size()){row.addView(new View(this),p);continue;}ResolveInfo ri=list.get(i+j);String pkg=ri.activityInfo.packageName;LinearLayout tile=new LinearLayout(this);tile.setOrientation(1);tile.setGravity(Gravity.CENTER);tile.setPadding(dp(4),dp(4),dp(4),dp(4));style(tile,section+pkg);ImageView icon=new ImageView(this);try{icon.setImageDrawable(ri.loadIcon(getPackageManager()));}catch(Exception ignored){}tile.addView(icon,new LinearLayout.LayoutParams(dp(43),dp(43)));TextView title=label((set("favorites").contains(pkg)?"★ ":"")+ri.loadLabel(getPackageManager()),12,false);title.setGravity(Gravity.CENTER);title.setMaxLines(2);title.setEllipsize(android.text.TextUtils.TruncateAt.END);tile.addView(title,new LinearLayout.LayoutParams(-1,-2));tile.setOnClickListener(v->launch(new Intent(Intent.ACTION_MAIN).setClassName(pkg,ri.activityInfo.name)));tile.setOnLongClickListener(v->{actions(ri);return true;});row.addView(tile,p);}}}
+ void wallpaperMenu(){String[] options={"Hybrid • Horizonte","Carbon • Grafite","Aurora • Violeta","Forest • Verde","Importar imagem","Restaurar fundo"};new AlertDialog.Builder(this).setTitle("Studio • Fundos").setItems(options,(d,i)->{if(i==4){Intent pick=new Intent(Intent.ACTION_OPEN_DOCUMENT);pick.setType("image/*");pick.addCategory(Intent.CATEGORY_OPENABLE);try{startActivityForResult(pick,42);}catch(Exception e){Toast.makeText(this,"Seletor de arquivos indisponível",Toast.LENGTH_SHORT).show();}}else{getPreferences(0).edit().putInt("wall",i==5?-1:i).apply();render();}}).show();}
+ @Override protected void onActivityResult(int req,int result,Intent data){super.onActivityResult(req,result,data);if(req!=42||result!=RESULT_OK||data==null||data.getData()==null)return;android.net.Uri uri=data.getData();new Thread(()->{try{BitmapFactory.Options o=new BitmapFactory.Options();o.inJustDecodeBounds=true;try(InputStream in=getContentResolver().openInputStream(uri)){BitmapFactory.decodeStream(in,null,o);}if(o.outWidth<=0||o.outHeight<=0||o.outWidth>30000||o.outHeight>30000)throw new IOException();o.inJustDecodeBounds=false;o.inSampleSize=1;while(o.outWidth/o.inSampleSize>1280||o.outHeight/o.inSampleSize>720)o.inSampleSize*=2;Bitmap b;try(InputStream in=getContentResolver().openInputStream(uri)){b=BitmapFactory.decodeStream(in,null,o);}if(b==null)throw new IOException();File tmp=new File(getFilesDir(),"wall.tmp");try(OutputStream out=new FileOutputStream(tmp)){if(!b.compress(Bitmap.CompressFormat.JPEG,88,out))throw new IOException();}finally{b.recycle();}if(!tmp.renameTo(new File(getFilesDir(),"wall.jpg")))throw new IOException();runOnUiThread(()->{getPreferences(0).edit().putInt("wall",4).apply();render();});}catch(Exception e){runOnUiThread(()->Toast.makeText(this,"Não foi possível importar a imagem",Toast.LENGTH_LONG).show());}}).start();}
+ void banner(){int wall=getPreferences(0).getInt("wall",-1);LinearLayout hero=new LinearLayout(this);hero.setOrientation(1);hero.setPadding(dp(18),dp(12),dp(18),dp(12));int a=wall>=0&&wall<4?backgrounds[wall]:backgrounds[theme];int c=wall>=0&&wall<4?accents[wall]:accents[theme];GradientDrawable g=new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{c,a});g.setCornerRadius(dp(14));hero.setBackground(g);if(wall==4){Bitmap b=BitmapFactory.decodeFile(new File(getFilesDir(),"wall.jpg").getAbsolutePath());if(b!=null){BitmapDrawable bg=new BitmapDrawable(getResources(),b);bg.setGravity(Gravity.FILL);hero.setBackground(bg);}}TextView title=label("STUDIO / "+mode.toUpperCase(Locale.ROOT),22,true);title.setShadowLayer(3,1,1,Color.BLACK);hero.addView(title);TextView sub=label("HYBRID HORIZON   •   Seu espaço, suas escolhas",13,false);sub.setShadowLayer(3,1,1,Color.BLACK);hero.addView(sub);body.addView(hero);}
+ void render(){immersive();ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);body=new LinearLayout(this);body.setOrientation(1);body.setPadding(dp(22),dp(8),dp(22),dp(16));GradientDrawable backdrop=new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{backgrounds[theme],0xff131e29});body.setBackground(backdrop);scroll.addView(body);setContentView(scroll);
+ heading("HY300  /  HORIZON     •     1.0 RC1",24); TextView clock=label("",15,false); body.addView(clock); clock.setText(new java.text.SimpleDateFormat("HH:mm  •  dd/MM/yyyy",Locale.getDefault()).format(new Date()));TextView sub=label(mode+"   |   "+themes[theme]+"   •   Mantenha OK pressionado para opções",13,false);body.addView(sub);
+ LinearLayout shortcuts=new LinearLayout(this);body.addView(shortcuts);shortcut(shortcuts,"Modo",()->modes());shortcut(shortcuts,"Tema",()->themeMenu());shortcut(shortcuts,"Fundos",()->wallpaperMenu());shortcut(shortcuts,"Configurações",()->launch(new Intent(Settings.ACTION_SETTINGS)));shortcut(shortcuts,showHidden?"Tela inicial":"Ocultos",()->{showHidden=!showHidden;render();});shortcut(shortcuts,"Voltar ao sistema",()->finish());
+ banner(); Map<String,ResolveInfo> map=new LinkedHashMap<>();for(String c:new String[]{Intent.CATEGORY_LEANBACK_LAUNCHER,Intent.CATEGORY_LAUNCHER})for(ResolveInfo ri:getPackageManager().queryIntentActivities(new Intent(Intent.ACTION_MAIN).addCategory(c),0))if(!ri.activityInfo.packageName.equals(getPackageName()))map.putIfAbsent(ri.activityInfo.packageName,ri);
+ List<ResolveInfo> all=new ArrayList<>(map.values());all.sort(Comparator.comparing(r->r.loadLabel(getPackageManager()).toString(),String.CASE_INSENSITIVE_ORDER));Set<String> hidden=set("hidden"),fav=set("favorites");List<ResolveInfo> visible=new ArrayList<>(),favorites=new ArrayList<>();for(ResolveInfo r:all){String p=r.activityInfo.packageName;if(hidden.contains(p)==showHidden){visible.add(r);if(fav.contains(p))favorites.add(r);}}
+ if(!showHidden&&!favorites.isEmpty()){heading("Favoritos",19);tiles(favorites,"fav:");}heading(showHidden?"Aplicativos ocultos":"Todos os aplicativos",19);if(visible.isEmpty())heading("Nenhum aplicativo nesta seção",14);else tiles(visible,"all:");
  }
 }
