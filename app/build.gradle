@@ -9,6 +9,25 @@ android {
         versionCode 20
         versionName '2.0-rc1'
     }
+
+    signingConfigs {
+        if (System.getenv('HORIZON_KEYSTORE_PATH')) {
+            permanent {
+                storeFile file(System.getenv('HORIZON_KEYSTORE_PATH'))
+                storePassword System.getenv('HORIZON_STORE_PASSWORD')
+                keyAlias System.getenv('HORIZON_KEY_ALIAS')
+                keyPassword System.getenv('HORIZON_KEY_PASSWORD')
+            }
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+            if (System.getenv('HORIZON_KEYSTORE_PATH')) {
+                signingConfig signingConfigs.permanent
+            }
+        }
+    }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
